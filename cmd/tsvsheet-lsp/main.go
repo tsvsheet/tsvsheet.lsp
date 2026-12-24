@@ -2,14 +2,16 @@ package main
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"os"
-	"os/signal"
 	"sort"
 
+	app "github.com/gomatic/go-app"
+	"github.com/gomatic/go-log"
 	"github.com/urfave/cli/v3"
 
-	"github.com/tsvsheet/tsvsheet.lsp/internal/app"
+	lsp "github.com/tsvsheet/tsvsheet.lsp/internal/app"
 )
 
 const (
@@ -28,50 +30,21 @@ Capabilities:
 	usage     = `Language Server Protocol server for .tsvt spreadsheets.`
 )
 
-var (
-	appCreator    = createApp
-	loggerConfig  app.LoggerConfig
-	loggerCreator = productionLogger
-	// serveFunc and streamFunc are indirected so tests exercise the root action
-	// without starting the real stdio server (which would block on stdin).
-	serveFunc  app.ServeFunc  = app.Serve
-	streamFunc app.StreamFunc = app.Stdio
-)
-
-// productionLogger builds the application logger from the parsed logging flags.
-// It is invoked from the root Before hook, after flag parsing has populated
-// loggerConfig, so --log-level and --log-format take effect.
-func productionLogger(_ *cli.Command) *slog.Logger {
-	logger := app.NewLogger(os.Stderr, loggerConfig)
-	return &logger
-}
-
 // version is the application version. Set via ldflags: -X main.version=1.0.0
 var version = "dev"
 
-// osExit is indirected so tests can observe the process exit code.
-var osExit = os.Exit
-
-func main() { osExit(run(os.Args)) }
-
-// run builds and executes the CLI, returning the process exit code. Keeping the
-// exit code as a return value (rather than calling os.Exit here) makes the whole
-// run path testable.
-func run(args []string) int {
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, os.Kill)
-	defer cancel()
-
-	if err := appCreator(loggerCreator).Run(ctx, args); err != nil {
-		slog.Error("Application error", "error", err)
-		return 1
-	}
-	return 0
+func main() {
+	app.Run(context.Background(), createApp(os.Stdin, os.Stdout, os.Stderr), os.Args, os.Exit)
 }
 
 // createApp constructs the definition of the CLI. The root Action starts the
-// stdio LSP server; the logging flags are bound into loggerConfig for the
-// Before hook.
-func createApp(getLogger app.GetLoggerFunc) *cli.Command {
+// stdio LSP server; the Before hook builds the logger from the
+// logging flags.
+func createApp(stdin io.Reader, stdout, logs io.Writer) *cli.Command {
+	var logging log.LoggerConfig
+
+	loggerFlags := app.LoggerFlags{Config: &logging, EnvPrefix: envPrefix}
+
 	cliApp := &cli.Command{
 		Name:                  name,
 		Usage:                 usage,
@@ -79,26 +52,11 @@ func createApp(getLogger app.GetLoggerFunc) *cli.Command {
 		Description:           description,
 		Version:               version,
 		EnableShellCompletion: true,
-		Action:                app.ServeAction(serveFunc, streamFunc),
-		Before: func(ctx context.Context, c *cli.Command) (context.Context, error) {
-			c.Root().Metadata[app.LoggerMetadataKey] = getLogger(c)
-			return ctx, nil
-		},
+		Action:                lsp.ServeAction(stdin, stdout),
+		Before:                app.LoggerBefore(func(*cli.Command) *slog.Logger { return logging.NewLogger(logs) }),
 		Flags: []cli.Flag{
-			&cli.StringFlag{
-				Name:        "log-level",
-				Sources:     cli.EnvVars(envPrefix + "LOG_LEVEL"),
-				Value:       "info",
-				Usage:       "Set the logging level (debug, info, warn, error)",
-				Destination: (*string)(&loggerConfig.LogLevel),
-			},
-			&cli.StringFlag{
-				Name:        "log-format",
-				Sources:     cli.EnvVars(envPrefix + "LOG_FORMAT"),
-				Value:       "text",
-				Usage:       "Set the log output format (text, json)",
-				Destination: (*string)(&loggerConfig.LogFormat),
-			},
+			loggerFlags.LevelFlag(),
+			loggerFlags.FormatFlag(log.FormatText),
 		},
 	}
 

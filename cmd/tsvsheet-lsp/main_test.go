@@ -3,101 +3,145 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
-	"log/slog"
+	"os"
+	"strings"
+	"syscall"
 	"testing"
 
+	app "github.com/gomatic/go-app"
+	"github.com/gomatic/go-log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/urfave/cli/v3"
-
-	"github.com/tsvsheet/tsvsheet.lsp/internal/app"
 )
 
-// stubCommand builds a minimal cli.Command whose Action returns err. It skips
-// flag parsing so the ambient test-binary args (-test.*) never reach the parser.
-func stubCommand(err error) *cli.Command {
-	return &cli.Command{
-		Name:            "x",
-		SkipFlagParsing: true,
-		Writer:          io.Discard,
-		Action:          func(context.Context, *cli.Command) error { return err },
-	}
-}
-
 func TestVersion(t *testing.T) {
-	t.Parallel()
-	assert.New(t).Equal("dev", version)
-}
+	original := version
+	t.Cleanup(func() { version = original })
+	assert.Equal(t, "dev", version)
 
-func TestProductionLogger(t *testing.T) {
-	t.Parallel()
-	assert.New(t).NotNil(productionLogger(nil))
+	version = "9.9.9"
+	var stdout bytes.Buffer
+	cmd := createApp(strings.NewReader(""), io.Discard, io.Discard)
+	cmd.Writer = &stdout
+	require.NoError(t, cmd.Run(t.Context(), []string{name, "--version"}))
+	assert.Contains(t, stdout.String(), "9.9.9")
 }
 
 func TestCreateApp(t *testing.T) {
-	origServe, origStream := serveFunc, streamFunc
-	t.Cleanup(func() { serveFunc, streamFunc = origServe, origStream })
-
-	want, must := assert.New(t), require.New(t)
-
-	served := false
-	serveFunc = func(context.Context, *slog.Logger, io.ReadWriteCloser) error {
-		served = true
-		return nil
-	}
-	streamFunc = func() io.ReadWriteCloser { return nil }
-
-	injected := slog.New(slog.NewTextHandler(io.Discard, nil))
-	getLogger := func(*cli.Command) *slog.Logger { return injected }
-
-	cmd := createApp(getLogger)
-	must.NotNil(cmd)
-	want.Equal(name, cmd.Name)
-	want.Equal(version, cmd.Version)
-
-	// Running with just the program name takes the normal path: flags parse, the
-	// Before hook stores the injected logger, then the root action starts the
-	// (stubbed) serve loop.
-	cmd.Writer = &bytes.Buffer{}
-	must.NoError(cmd.Run(context.Background(), []string{name}))
-	want.Same(injected, cmd.Root().Metadata[app.LoggerMetadataKey])
-	want.True(served)
+	cmd := createApp(strings.NewReader(""), io.Discard, io.Discard)
+	assert.Equal(t, name, cmd.Name)
+	assert.Equal(t, usage, cmd.Usage)
+	require.Len(t, cmd.Flags, 2)
+	assert.Equal(t, "log-format", cmd.Flags[0].Names()[0])
+	assert.Equal(t, "log-level", cmd.Flags[1].Names()[0])
 }
 
-func TestRun(t *testing.T) {
-	origCreator, origLogger := appCreator, loggerCreator
-	t.Cleanup(func() { appCreator, loggerCreator = origCreator, origLogger })
+// The root command serves the streams that it was given, until the client goes.
+func TestRootCommandServesTheStreams(t *testing.T) {
+	const request = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}`
+	stdin, client := io.Pipe()
+	replies, stdout := io.Pipe()
+	served := make(chan error, 1)
+	go func() { served <- createApp(stdin, stdout, io.Discard).Run(t.Context(), []string{name}) }()
 
-	loggerCreator = func(*cli.Command) *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+	_, err := fmt.Fprintf(client, "Content-Length: %d\r\n\r\n%s", len(request), request)
+	require.NoError(t, err)
+	reply := make([]byte, 4096)
+	n, err := replies.Read(reply)
+	require.NoError(t, err)
+	assert.Contains(t, string(reply[:n]), "Content-Length")
 
-	tests := []struct {
-		actionErr error
-		name      string
-		want      int
+	require.NoError(t, client.Close())
+	go func() { _, _ = io.Copy(io.Discard, replies) }()
+	require.NoError(t, <-served)
+}
+
+// runMain runs the program with one more command, and returns its exit codes and
+// its log.
+func runMain(t *testing.T, extra *cli.Command, args ...string) ([]int, string) {
+	t.Helper()
+	var logs bytes.Buffer
+	var codes []int
+	cmd := createApp(strings.NewReader(""), io.Discard, &logs)
+	cmd.Writer = io.Discard
+	cmd.Commands = append(cmd.Commands, extra)
+	app.Run(t.Context(), cmd, append([]string{name}, args...), func(code int) { codes = append(codes, code) })
+	return codes, logs.String()
+}
+
+func TestUnknownLoggingValueStopsTheCommand(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		env  string
+		want error
+		args []string
 	}{
-		{name: "success returns zero", actionErr: nil, want: 0},
-		{name: "action error returns one", actionErr: assert.AnError, want: 1},
-	}
-
-	for _, tt := range tests {
+		{name: "level", args: []string{"--log-level", "debgu"}, want: log.ErrUnknownLevel},
+		{name: "format", args: []string{"--log-format", "jsno"}, want: log.ErrUnknownFormat},
+		{name: "level, environment", env: envPrefix + "LOG_LEVEL", want: log.ErrUnknownLevel},
+		{name: "format, environment", env: envPrefix + "LOG_FORMAT", want: log.ErrUnknownFormat},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			appCreator = func(app.GetLoggerFunc) *cli.Command { return stubCommand(tt.actionErr) }
-			assert.New(t).Equal(tt.want, run([]string{"x"}))
+			if tt.env != "" {
+				t.Setenv(tt.env, "bogus")
+			}
+			var hasRun bool
+			speak := &cli.Command{Name: "speak", Action: func(context.Context, *cli.Command) error {
+				hasRun = true
+				return nil
+			}}
+			codes, logs := runMain(t, speak, append(tt.args, "speak")...)
+			assert.Equal(t, []int{1}, codes)
+			assert.Contains(t, logs, tt.want.Error())
+			assert.False(t, hasRun)
 		})
 	}
 }
 
-func TestMainFunc(t *testing.T) {
-	origCreator, origLogger, origExit := appCreator, loggerCreator, osExit
-	t.Cleanup(func() { appCreator, loggerCreator, osExit = origCreator, origLogger, origExit })
+func TestLoggingFlagsConfigureTheLogger(t *testing.T) {
+	speak := &cli.Command{Name: "speak", Action: func(_ context.Context, c *cli.Command) error {
+		app.GetLogger(c).Debug("spoken")
+		return nil
+	}}
+	codes, logs := runMain(t, speak, "--log-level", "debug", "--log-format", "json", "speak")
+	assert.Empty(t, codes)
+	assert.Contains(t, logs, `"msg":"spoken"`)
 
-	loggerCreator = func(*cli.Command) *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
-	appCreator = func(app.GetLoggerFunc) *cli.Command { return stubCommand(nil) }
+	_, logs = runMain(t, speak, "speak")
+	assert.Empty(t, logs)
+}
 
-	var code int
-	osExit = func(c int) { code = c }
+// Ctrl-C and a plain kill both end the context of the running command.
+func TestSignalsEndTheCommand(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		cause  string
+		signal syscall.Signal
+	}{
+		{name: "SIGINT", signal: syscall.SIGINT, cause: "interrupt signal received"},
+		{name: "SIGTERM", signal: syscall.SIGTERM, cause: "terminated signal received"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			wait := &cli.Command{Name: "wait", Action: func(ctx context.Context, _ *cli.Command) error {
+				if err := syscall.Kill(os.Getpid(), tt.signal); err != nil {
+					return err
+				}
+				<-ctx.Done()
+				return ctx.Err()
+			}}
+			codes, logs := runMain(t, wait, "wait")
+			assert.Equal(t, []int{1}, codes)
+			assert.Contains(t, logs, tt.cause)
+		})
+	}
+}
 
-	main()
-	assert.New(t).Equal(0, code)
+func TestMainRunsTheArguments(t *testing.T) {
+	original := os.Args
+	t.Cleanup(func() { os.Args = original })
+	os.Args = []string{name, "--version"}
+	assert.NotPanics(t, main)
 }

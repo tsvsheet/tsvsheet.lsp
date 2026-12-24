@@ -2,10 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"io"
-	"log/slog"
 	"net"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -16,7 +17,7 @@ import (
 )
 
 // TestServeEndToEnd drives a real JSON-RPC conversation over an in-memory pipe:
-// a client initializes, opens documents, and hovers against a live Serve loop,
+// a client initializes, opens documents, and hovers against a live serve loop,
 // and receives the pushed diagnostics — exercising the serve wiring and every
 // advertised handler through the transport.
 func TestServeEndToEnd(t *testing.T) {
@@ -28,7 +29,7 @@ func TestServeEndToEnd(t *testing.T) {
 	defer cancel()
 
 	served := make(chan error, 1)
-	go func() { served <- Serve(ctx, discardLogger(), serverEnd) }()
+	go func() { served <- serve(ctx, discardLogger(), serverEnd) }()
 
 	client := newCapture()
 	_, clientConn, remote := protocol.NewClient(ctx, client, jsonrpc2.NewStream(clientEnd))
@@ -74,9 +75,10 @@ func TestServeEndToEnd(t *testing.T) {
 	must.NoError(clientConn.Close())
 
 	select {
-	case <-served:
+	case err := <-served:
+		must.NoError(err)
 	case <-time.After(5 * time.Second):
-		t.Fatal("Serve did not return after the connection closed")
+		t.Fatal("serve did not return after the connection closed")
 	}
 }
 
@@ -91,29 +93,36 @@ func waitDiagnostics(t *testing.T, ch <-chan *protocol.PublishDiagnosticsParams)
 	}
 }
 
-func TestServeAction(t *testing.T) {
+// The server waits for a client that sends nothing. The end of the context, as a
+// signal causes it, ends that wait, and it is a clean end.
+func TestServeActionStopsWaitingForTheClient(t *testing.T) {
 	t.Parallel()
-	want, must := assert.New(t), require.New(t)
+	stdin, writer := io.Pipe()
+	t.Cleanup(func() { _ = writer.Close() })
+	errStop := errors.New("stop")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	time.AfterFunc(10*time.Millisecond, func() { cancel(errStop) })
 
-	logger := discardLogger()
-	var gotLogger *slog.Logger
-	var gotStream io.ReadWriteCloser
-	serve := func(_ context.Context, l *slog.Logger, rwc io.ReadWriteCloser) error {
-		gotLogger, gotStream = l, rwc
-		return nil
+	served := make(chan error, 1)
+	command := &cli.Command{Name: "x", Writer: io.Discard, Action: ServeAction(stdin, io.Discard)}
+	go func() { served <- command.Run(ctx, []string{"x"}) }()
+	select {
+	case err := <-served:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server still waits for its client")
 	}
-	stream := func() io.ReadWriteCloser { return stdioConn{} }
-
-	command := &cli.Command{Name: "x", Metadata: map[string]any{LoggerMetadataKey: logger}}
-	must.NoError(ServeAction(serve, stream)(context.Background(), command))
-	want.Same(logger, gotLogger)
-	want.NotNil(gotStream)
 }
 
-func TestStdio(t *testing.T) {
+func TestStdioConnCloseLeavesTheStreamsOpen(t *testing.T) {
 	t.Parallel()
-	want := assert.New(t)
-	rwc := Stdio()
-	want.NotNil(rwc)
-	want.NoError(rwc.Close())
+	require.NoError(t, stdioConn{}.Close())
+}
+
+// A stream that fails is not a clean end.
+func TestServeActionReportsAFailedStream(t *testing.T) {
+	t.Parallel()
+	errBroken := errors.New("broken stream")
+	command := &cli.Command{Name: "x", Action: ServeAction(iotest.ErrReader(errBroken), io.Discard)}
+	require.ErrorIs(t, command.Run(t.Context(), []string{"x"}), errBroken)
 }
