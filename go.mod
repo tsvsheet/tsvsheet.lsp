@@ -10,8 +10,8 @@ require (
 	github.com/gomatic/go-error v0.3.19
 	github.com/gomatic/go-log v0.4.0
 	github.com/stretchr/testify v1.12.1
-	github.com/tsvsheet/go-tsvsheet v0.30.0
-	github.com/urfave/cli/v3 v3.14.0
+	github.com/tsvsheet/go-tsvsheet v0.31.0
+	github.com/urfave/cli/v3 v3.17.1
 	go.lsp.dev/jsonrpc2 v1.0.1
 	go.lsp.dev/protocol v1.0.1
 	go.lsp.dev/uri v1.0.1
