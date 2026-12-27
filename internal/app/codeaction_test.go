@@ -205,7 +205,7 @@ func TestCodeActionUnknownDocument(t *testing.T) {
 	t.Parallel()
 	want, must := assert.New(t), require.New(t)
 
-	actions, err := newServer(discardLogger()).CodeAction(context.Background(), &protocol.CodeActionParams{
+	actions, err := newServer("9.9.9", discardLogger()).CodeAction(context.Background(), &protocol.CodeActionParams{
 		TextDocument: protocol.TextDocumentIdentifier{URI: testURI},
 	})
 	must.NoError(err)
@@ -219,8 +219,8 @@ func TestCodeActionOffersFillOnAnOpenDocument(t *testing.T) {
 	t.Parallel()
 	want, must := assert.New(t), require.New(t)
 
-	s := newServer(discardLogger())
-	s.docs.set(testURI, documentText("10\t=A1*2\n20\t\n"))
+	s := newServer("9.9.9", discardLogger())
+	s.docs[testURI] = documentText("10\t=A1*2\n20\t\n")
 
 	actions, err := s.CodeAction(context.Background(), &protocol.CodeActionParams{
 		TextDocument: protocol.TextDocumentIdentifier{URI: testURI},
@@ -240,7 +240,7 @@ func TestCodeActionOffersFillOnAnOpenDocument(t *testing.T) {
 func TestCapabilitiesAdvertisesCodeActions(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, protocol.Boolean(true), capabilities().Capabilities.CodeActionProvider)
+	assert.Equal(t, protocol.Boolean(true), capabilities("9.9.9").Capabilities.CodeActionProvider)
 }
 
 // TestCodeActions_RaggedGridOffersNothingPastAShortRow states what happens when

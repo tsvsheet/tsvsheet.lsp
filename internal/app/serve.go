@@ -4,25 +4,41 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 
 	app "github.com/gomatic/go-app"
 	"github.com/gomatic/go-app/input"
 	"github.com/urfave/cli/v3"
 	"go.lsp.dev/jsonrpc2"
 	"go.lsp.dev/protocol"
+
+	"github.com/tsvsheet/tsvsheet.lsp/internal/constants"
 )
 
-// serve wires a tsvsheet LSP server onto rwc and blocks until the JSON-RPC
-// connection terminates. It returns nil when the client closes the stream and
-// when ctx ends, and the error of the connection otherwise. protocol.NewServer
-// starts the read loop and embeds the client dispatcher in the request context,
-// so handlers publish diagnostics without serve holding the client.
-func serve(ctx context.Context, logger *slog.Logger, rwc io.ReadWriteCloser) error {
-	srv := newServer(logger)
-	_, conn, _ := protocol.NewServer(ctx, srv, jsonrpc2.NewStream(rwc))
+// serve serves one client on the two streams. It returns nil when the client ends the
+// session or closes its stream, and when ctx ends. It returns constants.ErrExitEarly for
+// an exit without a shutdown, and otherwise the error of the connection.
+//
+// The connection handles one message at a time, in the order of the client: an edit is
+// complete before the next message starts.
+//
+// The server ignores $/cancelRequest, which LSP permits, because the engine does not stop
+// in the middle of a formula.
+func serve(ctx context.Context, srv server, stdin io.Reader, stdout io.Writer) error {
+	ctx, end := context.WithCancelCause(ctx)
+	defer end(nil)
+	stream := jsonrpc2.NewStream(stdioConn{Reader: input.New(ctx, stdin), Writer: stdout})
+	conn := jsonrpc2.NewConn(stream, jsonrpc2.WithCodec(codec{}))
+	served := newSession(end).guard(protocol.ServerHandler(srv, jsonrpc2.MethodNotFoundHandler))
+	conn.Go(
+		protocol.WithClient(ctx, protocol.ClientDispatcher(conn)),
+		tolerant(srv.logger, served),
+	)
 	<-conn.Done()
-	if err := conn.Err(); !errors.Is(err, context.Cause(ctx)) {
+	cause := context.Cause(ctx)
+	if errors.Is(cause, constants.ErrExitEarly) {
+		return cause
+	}
+	if err := conn.Err(); !errors.Is(err, cause) {
 		return err
 	}
 	return nil
@@ -31,11 +47,24 @@ func serve(ctx context.Context, logger *slog.Logger, rwc io.ReadWriteCloser) err
 // ServeAction returns a cli action that serves stdin and stdout with the logger
 // of the root command. The end of the context ends a read that waits for the
 // client, so that a signal stops the server.
-func ServeAction(stdin io.Reader, stdout io.Writer) cli.ActionFunc {
+func ServeAction(version Version, stdin io.Reader, stdout io.Writer) cli.ActionFunc {
 	return func(ctx context.Context, command *cli.Command) error {
-		return serve(ctx, app.GetLogger(command), stdioConn{Reader: input.New(ctx, stdin), Writer: stdout})
+		if command.Args().Present() {
+			return constants.ErrArguments.With(nil, "unexpected", command.Args().First())
+		}
+		return serve(ctx, newServer(version, app.GetLogger(command)), stdin, stdout)
 	}
 }
+
+// codec writes and reads the payloads of LSP, whose union types need the functions of
+// the protocol package.
+type codec struct{}
+
+// Marshal implements jsonrpc2.Codec.
+func (codec) Marshal(v any) ([]byte, error) { return protocol.Marshal(v) }
+
+// Unmarshal implements jsonrpc2.Codec.
+func (codec) Unmarshal(data []byte, v any) error { return protocol.Unmarshal(data, v) }
 
 // stdioConn adapts the process's standard streams to an io.ReadWriteCloser.
 // Close is a no-op: the process owns stdin/stdout, so closing them is the

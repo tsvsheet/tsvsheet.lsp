@@ -102,8 +102,8 @@ func TestServerCompletion(t *testing.T) {
 	t.Parallel()
 	want, must := assert.New(t), require.New(t)
 
-	s := newServer(discardLogger())
-	s.docs.set(testURI, "=0.08 |@ named(Rate)\t=@\n")
+	s := newServer("9.9.9", discardLogger())
+	s.docs[testURI] = "=0.08 |@ named(Rate)\t=@\n"
 
 	result, err := s.Completion(context.Background(), &protocol.CompletionParams{
 		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
@@ -116,7 +116,7 @@ func TestServerCompletion(t *testing.T) {
 	must.True(ok)
 	want.Equal([]string{"Rate"}, labels(list.Items))
 
-	none, err := newServer(discardLogger()).Completion(context.Background(), &protocol.CompletionParams{
+	none, err := newServer("9.9.9", discardLogger()).Completion(context.Background(), &protocol.CompletionParams{
 		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
 			TextDocument: protocol.TextDocumentIdentifier{URI: testURI},
 		},
@@ -130,7 +130,7 @@ func TestServerCompletion(t *testing.T) {
 func TestCapabilitiesAdvertisesCompletion(t *testing.T) {
 	t.Parallel()
 
-	provider := capabilities().Capabilities.CompletionProvider
+	provider := capabilities("9.9.9").Capabilities.CompletionProvider
 	require.NotNil(t, provider)
 	assert.Equal(t, []string{"@"}, provider.TriggerCharacters)
 }
@@ -145,12 +145,29 @@ func TestCompletions_CursorPastTheLineEndClamps(t *testing.T) {
 	assert.Equal(t, []string{"Rate"}, labels(completions(doc, at(0, 99))))
 }
 
-// TestAfterSigil_LineWithoutASigilExhaustsTheScan pins the scan's own
-// boundary: a line of name runes with no sigil anywhere scans to the line
-// start and answers false — the function-vocabulary default.
-func TestAfterSigil_LineWithoutASigilExhaustsTheScan(t *testing.T) {
+// TestCompletions_OffsetsCountUTF16 states that the cursor is counted in UTF-16, in
+// which an emoji has two units. A scan of characters looks at the wrong place.
+func TestCompletions_OffsetsCountUTF16(t *testing.T) {
 	t.Parallel()
 
-	grid := buildGridMap("abc\n")
-	assert.False(t, afterSigil(grid, at(0, 3)))
+	doc := documentText("=0.08 |@ named(Rate)\t=\"😀😀\"&@+1\n")
+	assert.Equal(t, []string{"Rate"}, labels(completions(doc, at(0, 30))))
+	assert.Contains(t, labels(completions(doc, at(0, 31))), "sum", "after the operator")
+}
+
+// TestCompletions_StringOffersNothing: the text of a string is data, also after an @.
+func TestCompletions_StringOffersNothing(t *testing.T) {
+	t.Parallel()
+
+	doc := documentText("=0.08 |@ named(Rate)\t=\"a\"\"b@\"&@\n")
+	assert.Empty(t, completions(doc, at(0, 28)))
+	assert.Equal(t, []string{"Rate"}, labels(completions(doc, at(0, 32))), "after the string")
+}
+
+// TestCompletions_BeforeTheMarkerOffersNothing: text before the = makes a literal cell.
+func TestCompletions_BeforeTheMarkerOffersNothing(t *testing.T) {
+	t.Parallel()
+
+	assert.Empty(t, completions("1\t=2\n", at(0, 2)))
+	assert.NotEmpty(t, completions("1\t=2\n", at(0, 3)))
 }

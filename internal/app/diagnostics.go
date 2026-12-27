@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"slices"
 
 	tsvsheet "github.com/tsvsheet/go-tsvsheet"
 	"go.lsp.dev/protocol"
@@ -29,17 +30,18 @@ type fatalFlag bool
 // ecosystem load path that materialized unbounded) — is a whole-document
 // diagnostic rather than silently dropped by the per-cell fallback, which would
 // find nothing because each cell parses on its own. A clean parse yields the
-// engine's Check findings mapped to their cells.
+// engine's findings: those of Check at their cells, and those of the view directives
+// at their lines.
 func diagnose(text documentText) []protocol.Diagnostic {
 	grid := buildGridMap(text)
-	sheet, err := tsvsheet.ParseWith([]byte(text), tsvsheet.DefaultLimits())
+	doc, err := tsvsheet.ParseDocumentWith([]byte(text), tsvsheet.DefaultLimits())
 	switch {
 	case errors.Is(err, tsvsheet.ErrSyntax):
 		return grid.syntaxDiagnostics()
 	case err != nil:
 		return []protocol.Diagnostic{readErrorDiagnostic(err)}
 	default:
-		return grid.checkDiagnostics(sheet)
+		return grid.checkDiagnostics(doc)
 	}
 }
 
@@ -101,10 +103,10 @@ func syntaxDiagnostic(rng protocol.Range, field cellText) protocol.Diagnostic {
 	}
 }
 
-// checkDiagnostics maps each engine Check finding to an LSP diagnostic at its
-// cell.
-func (m gridMap) checkDiagnostics(sheet tsvsheet.Sheet) []protocol.Diagnostic {
-	findings := tsvsheet.Check(sheet)
+// checkDiagnostics maps each finding of the engine to an LSP diagnostic.
+func (m gridMap) checkDiagnostics(doc tsvsheet.Document) []protocol.Diagnostic {
+	_, directives := doc.View()
+	findings := slices.Concat(tsvsheet.Check(doc.Sheet()), directives)
 	out := make([]protocol.Diagnostic, 0, len(findings))
 	for _, finding := range findings {
 		out = append(out, m.checkDiagnostic(finding))
@@ -112,17 +114,25 @@ func (m gridMap) checkDiagnostics(sheet tsvsheet.Sheet) []protocol.Diagnostic {
 	return out
 }
 
-// checkDiagnostic maps one Check finding to a diagnostic. Check guarantees a
-// valid A1 cell, so the address always parses; a contract violation degrades to
-// the zero address (cell A1) rather than dropping the finding.
+// checkDiagnostic maps one finding to a diagnostic.
 func (m gridMap) checkDiagnostic(finding tsvsheet.Diagnostic) protocol.Diagnostic {
-	addr, _ := tsvsheet.ParseAddress(tsvsheet.AddressText(finding.Cell))
 	return protocol.Diagnostic{
-		Range:    m.rangeOfGridCell(rowIndex(addr.Row), colIndex(addr.Col)),
+		Range:    m.rangeOfFinding(finding),
 		Severity: severityOf(fatalFlag(finding.IsFatal)),
 		Source:   protocol.NewOptional(diagnosticSource),
 		Message:  protocol.String(finding.Message),
 	}
+}
+
+// rangeOfFinding is the range that a finding is about: a document line for a view
+// directive, and a cell for all others. Check gives a valid A1 cell, so the address
+// parses; a contract violation degrades to cell A1 rather than dropping the finding.
+func (m gridMap) rangeOfFinding(finding tsvsheet.Diagnostic) protocol.Range {
+	if finding.Line > 0 {
+		return m.rangeOfLine(docIndex(finding.Line - 1))
+	}
+	addr, _ := tsvsheet.ParseAddress(tsvsheet.AddressText(finding.Cell))
+	return m.rangeOfGridCell(rowIndex(addr.Row), colIndex(addr.Col))
 }
 
 // severityOf maps a finding's fatality to an LSP severity: fatal → Error,

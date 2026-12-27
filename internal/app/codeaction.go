@@ -44,7 +44,7 @@ func codeActions(docURI uri.URI, text documentText, pos protocol.Position) []pro
 	if !onGrid {
 		return nil
 	}
-	doc, err := tsvsheet.ParseDocument([]byte(text))
+	doc, err := tsvsheet.ParseDocumentWith([]byte(text), tsvsheet.DefaultLimits())
 	if err != nil {
 		return nil
 	}

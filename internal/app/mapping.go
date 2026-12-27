@@ -150,6 +150,21 @@ func (m gridMap) cellAt(pos protocol.Position) (tsvsheet.Address, bool) {
 	return tsvsheet.Address{Row: int(row), Col: int(col)}, true
 }
 
+// typedAt returns the text of a cell before an LSP position, or empty when the
+// position is not on a grid line.
+func (m gridMap) typedAt(pos protocol.Position) cellText {
+	line := docIndex(pos.Line)
+	if _, ok := m.gridRow(line); !ok {
+		return ""
+	}
+	return fieldBefore(m.lineAtDoc(line), utf16Offset(pos.Character))
+}
+
+// rangeOfLine is the LSP range of a whole document line.
+func (m gridMap) rangeOfLine(line docIndex) protocol.Range {
+	return newRange(line, 0, lineEnd(m.lineAtDoc(line)))
+}
+
 // rangeOfGridCell is the LSP range covering a grid cell: its document line and
 // the UTF-16 span of that column's TAB-delimited field.
 func (m gridMap) rangeOfGridCell(row rowIndex, col colIndex) protocol.Range {

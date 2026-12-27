@@ -8,7 +8,10 @@
 // emoji makes the two disagree.
 package app
 
-import "unicode/utf16"
+import (
+	"strings"
+	"unicode/utf16"
+)
 
 // columnAt returns the grid column at a UTF-16 offset: the number of TABs before
 // that offset on the line. An offset past the line's end clamps to its end.
@@ -22,6 +25,19 @@ func columnAt(line lineText, offset utf16Offset) colIndex {
 		}
 	}
 	return colIndex(tabs)
+}
+
+// fieldBefore returns the part of a field between its start and a UTF-16 offset on the
+// line. An offset past the line's end clamps to its end.
+func fieldBefore(line lineText, offset utf16Offset) cellText {
+	units := utf16.Encode([]rune(string(line)))
+	before := string(utf16.Decode(units[:min(max(int(offset), 0), len(units))]))
+	return cellText(before[strings.LastIndexByte(before, '\t')+1:])
+}
+
+// lineEnd returns the UTF-16 length of a line.
+func lineEnd(line lineText) utf16Offset {
+	return utf16Offset(len(utf16.Encode([]rune(string(line)))))
 }
 
 // fieldSpan returns the [start, end) UTF-16 offsets of the col-th TAB-delimited

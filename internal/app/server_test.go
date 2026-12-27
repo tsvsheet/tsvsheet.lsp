@@ -45,7 +45,7 @@ func TestInitializeAdvertisesCapabilities(t *testing.T) {
 	t.Parallel()
 	want, must := assert.New(t), require.New(t)
 
-	result, err := newServer(discardLogger()).Initialize(context.Background(), &protocol.InitializeParams{})
+	result, err := newServer("9.9.9", discardLogger()).Initialize(context.Background(), &protocol.InitializeParams{})
 	must.NoError(err)
 	must.NotNil(result)
 
@@ -61,18 +61,17 @@ func TestInitializeAdvertisesCapabilities(t *testing.T) {
 
 	ver, ok := result.ServerInfo.Version.Get()
 	want.True(ok)
-	want.Equal(serverVersion, ver)
+	want.Equal("9.9.9", ver)
 }
 
 func TestLifecycleNoOps(t *testing.T) {
 	t.Parallel()
 	want := assert.New(t)
-	s := newServer(discardLogger())
+	s := newServer("9.9.9", discardLogger())
 	ctx := context.Background()
 
 	want.NoError(s.Initialized(ctx, &protocol.InitializedParams{}))
 	want.NoError(s.Shutdown(ctx))
-	want.NoError(s.Exit(ctx))
 	want.NoError(s.SetTrace(ctx, &protocol.SetTraceParams{}))
 }
 
@@ -81,7 +80,7 @@ func TestDidOpenPublishesDiagnostics(t *testing.T) {
 	want, must := assert.New(t), require.New(t)
 
 	client := newCapture()
-	s := newServer(discardLogger())
+	s := newServer("9.9.9", discardLogger())
 	params := &protocol.DidOpenTextDocumentParams{
 		TextDocument: protocol.TextDocumentItem{URI: testURI, Text: "a\tb\n1\t=1+\n"},
 	}
@@ -95,7 +94,7 @@ func TestDidOpenPublishesDiagnostics(t *testing.T) {
 
 func TestDidOpenWithoutClient(t *testing.T) {
 	t.Parallel()
-	s := newServer(discardLogger())
+	s := newServer("9.9.9", discardLogger())
 	params := &protocol.DidOpenTextDocumentParams{
 		TextDocument: protocol.TextDocumentItem{URI: testURI, Text: "a\n"},
 	}
@@ -107,7 +106,7 @@ func TestDidChangeWholeDocument(t *testing.T) {
 	want, must := assert.New(t), require.New(t)
 
 	client := newCapture()
-	s := newServer(discardLogger())
+	s := newServer("9.9.9", discardLogger())
 	params := &protocol.DidChangeTextDocumentParams{
 		TextDocument: protocol.VersionedTextDocumentIdentifier{
 			TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: testURI},
@@ -122,7 +121,7 @@ func TestDidChangeWholeDocument(t *testing.T) {
 	want.Len(published.Diagnostics, 1)
 
 	// The document is now stored, so hover resolves against the new text.
-	stored, ok := s.docs.get(testURI)
+	stored, ok := s.docs[testURI]
 	want.True(ok)
 	want.Equal(documentText("=1+\n"), stored)
 }
@@ -132,7 +131,7 @@ func TestDidChangeNoWholeDocument(t *testing.T) {
 	want := assert.New(t)
 
 	client := newCapture()
-	s := newServer(discardLogger())
+	s := newServer("9.9.9", discardLogger())
 	params := &protocol.DidChangeTextDocumentParams{
 		TextDocument: protocol.VersionedTextDocumentIdentifier{
 			TextDocumentIdentifier: protocol.TextDocumentIdentifier{URI: testURI},
@@ -148,7 +147,7 @@ func TestDidClose(t *testing.T) {
 	want, must := assert.New(t), require.New(t)
 
 	client := newCapture()
-	s := newServer(discardLogger())
+	s := newServer("9.9.9", discardLogger())
 	ctx := clientContext(client)
 
 	must.NoError(s.DidOpen(ctx, &protocol.DidOpenTextDocumentParams{
@@ -163,7 +162,7 @@ func TestDidClose(t *testing.T) {
 	cleared := <-client.published
 	want.Empty(cleared.Diagnostics) // diagnostics cleared on close
 
-	_, ok := s.docs.get(testURI)
+	_, ok := s.docs[testURI]
 	want.False(ok) // document forgotten
 }
 
@@ -172,7 +171,7 @@ func TestHoverOpenDocument(t *testing.T) {
 	want, must := assert.New(t), require.New(t)
 
 	client := newCapture()
-	s := newServer(discardLogger())
+	s := newServer("9.9.9", discardLogger())
 	ctx := clientContext(client)
 
 	must.NoError(s.DidOpen(ctx, &protocol.DidOpenTextDocumentParams{
@@ -195,7 +194,7 @@ func TestHoverUnknownDocument(t *testing.T) {
 	t.Parallel()
 	want, must := assert.New(t), require.New(t)
 
-	h, err := newServer(discardLogger()).Hover(context.Background(), &protocol.HoverParams{
+	h, err := newServer("9.9.9", discardLogger()).Hover(context.Background(), &protocol.HoverParams{
 		TextDocumentPositionParams: protocol.TextDocumentPositionParams{
 			TextDocument: protocol.TextDocumentIdentifier{URI: testURI},
 			Position:     protocol.Position{Line: 0, Character: 0},
@@ -248,36 +247,18 @@ func TestLatestText(t *testing.T) {
 	}
 }
 
-func TestDocumentsStore(t *testing.T) {
-	t.Parallel()
-	want := assert.New(t)
-	docs := newDocuments()
-
-	_, ok := docs.get(testURI)
-	want.False(ok)
-
-	docs.set(testURI, "hello")
-	text, ok := docs.get(testURI)
-	want.True(ok)
-	want.Equal(documentText("hello"), text)
-
-	docs.remove(testURI)
-	_, ok = docs.get(testURI)
-	want.False(ok)
-}
-
-// TestServerIsCopyableBecauseItsStoreIsSharedByPointer pins the reason its
+// TestCopiesOfAServerShareTheirDocuments pins the reason its
 // methods take value receivers. If copying a server duplicated its document
 // store, a handler working on a copy would write into a store nobody reads, and
 // the editor would see stale text with no error anywhere to explain it.
-func TestServerIsCopyableBecauseItsStoreIsSharedByPointer(t *testing.T) {
+func TestCopiesOfAServerShareTheirDocuments(t *testing.T) {
 	t.Parallel()
-	original := newServer(discardLogger())
+	original := newServer("9.9.9", discardLogger())
 	duplicate := original
 
-	original.docs.set("file:///a.tsvt", "1\t2")
+	original.docs["file:///a.tsvt"] = "1\t2"
 
-	got, ok := duplicate.docs.get("file:///a.tsvt")
+	got, ok := duplicate.docs["file:///a.tsvt"]
 
 	assert.True(t, ok, "the copy sees the same store")
 	assert.Equal(t, documentText("1\t2"), got)

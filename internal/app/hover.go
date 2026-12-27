@@ -43,9 +43,9 @@ func isEmptyTrace(trace tsvsheet.Trace) bool {
 // hoverMarkdown renders a trace as hover Markdown: the cell and its value, then
 // the formula and inputs when the cell is a formula.
 func hoverMarkdown(trace tsvsheet.Trace) string {
-	markdown := "**" + trace.Cell + "** = `" + trace.Value + "`"
+	markdown := "**" + trace.Cell + "** = " + codeSpan(cellText(trace.Value))
 	if trace.Formula != "" {
-		markdown += "\n\nFormula: `=" + trace.Formula + "`"
+		markdown += "\n\nFormula: " + codeSpan(cellText("="+trace.Formula))
 	}
 	return markdown + inputsMarkdown(trace.Inputs)
 }
@@ -58,7 +58,7 @@ func inputsMarkdown(inputs []tsvsheet.TraceInput) string {
 	}
 	markdown := "\n\nInputs:"
 	for _, input := range inputs {
-		markdown += "\n- `" + input.Ref + "` = `" + input.Value + "`"
+		markdown += "\n- " + codeSpan(cellText(input.Ref)) + " = " + codeSpan(cellText(input.Value))
 	}
 	return markdown
 }

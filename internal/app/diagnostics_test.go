@@ -165,3 +165,15 @@ func TestDiagnoseNamedValueVerdicts(t *testing.T) {
 	assert.Empty(t, diagnose("=0.08 |@ named(Rate)\t=@Rate * 100\n"),
 		"the canonical named sheet is clean")
 }
+
+// TestDiagnoseDirective: a view directive has no cell, so its finding covers its line,
+// and not the cell A1.
+func TestDiagnoseDirective(t *testing.T) {
+	t.Parallel()
+	diags := diagnose("1\n#.header\t😀nope(1)\n2\n")
+	require.Len(t, diags, 1)
+	assert.Equal(t, protocol.Range{
+		Start: protocol.Position{Line: 1, Character: 0},
+		End:   protocol.Position{Line: 1, Character: 18},
+	}, diags[0].Range)
+}

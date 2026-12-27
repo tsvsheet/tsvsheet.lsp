@@ -15,62 +15,34 @@ import (
 // a literal cell's text is data, and offering syntax inside data would teach
 // the marker rule backwards.
 
+// nameCharacters are the characters of a name after its first one (SPECIFICATION §5.6).
+const nameCharacters = "_0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
 // completions answers a completion request at a position: `@`-names when the
-// cursor follows a sigil, function names otherwise, nothing outside a formula
-// cell or in an unreadable document.
+// cursor follows a sigil, function names otherwise. It offers nothing outside a
+// formula, before its `=`, or in a string.
 func completions(text documentText, pos protocol.Position) []protocol.CompletionItem {
-	grid := buildGridMap(text)
-	if !inFormulaCell(grid, pos) {
+	typed := buildGridMap(text).typedAt(pos)
+	switch {
+	case !strings.HasPrefix(string(typed), "="), isInString(typed):
 		return nil
-	}
-	if afterSigil(grid, pos) {
+	case isInName(typed):
 		return nameItems(text, pos)
+	default:
+		return functionItems()
 	}
-	return functionItems()
 }
 
-// inFormulaCell reports whether the position sits in a cell whose text begins
-// with the formula marker.
-func inFormulaCell(grid gridMap, pos protocol.Position) bool {
-	addr, ok := grid.cellAt(pos)
-	if !ok {
-		return false
-	}
-	// cellAt's column is the count of TABs before the cursor on this line, so
-	// it always indexes within the line's own fields.
-	line := grid.lineAtDoc(docIndex(pos.Line))
-	return strings.HasPrefix(string(fields(line)[addr.Col]), "=")
+// isInString reports whether the text ends inside a string literal. A quote in a
+// string is written as two, so it does not change the parity.
+func isInString(typed cellText) bool {
+	return strings.Count(string(typed), `"`)%2 == 1
 }
 
-// afterSigil reports whether the character immediately before the cursor is
-// the `@` sigil (or the cursor sits inside a `@name` token), which selects the
-// name vocabulary over the function one.
-func afterSigil(grid gridMap, pos protocol.Position) bool {
-	line := []rune(string(grid.lineAtDoc(docIndex(pos.Line))))
-	at := int(pos.Character)
-	if at > len(line) {
-		at = len(line)
-	}
-	for i := at - 1; i >= 0; i-- {
-		switch {
-		case line[i] == '@':
-			return true
-		case isNameRune(nameRune(line[i])):
-			continue
-		default:
-			return false
-		}
-	}
-	return false
-}
-
-// nameRune is one character of a candidate `@name` token under the cursor.
-type nameRune rune
-
-// isNameRune reports whether the rune may appear in a name after its first
-// character (the §5.6 charset).
-func isNameRune(r nameRune) bool {
-	return r == '_' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+// isInName reports whether the text ends with a sigil, or with a part of a name after
+// a sigil. That selects the name vocabulary over the function one.
+func isInName(typed cellText) bool {
+	return strings.HasSuffix(strings.TrimRight(string(typed), nameCharacters), "@")
 }
 
 // nameItems offers the sheet's declared value names, in binding order, each in
