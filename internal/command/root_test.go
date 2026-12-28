@@ -132,3 +132,11 @@ func TestAWrongFlagLeavesTheOutputEmpty(t *testing.T) {
 	require.Error(t, cmd.Run(t.Context(), []string{name, "--bogus"}))
 	assert.Empty(t, out.String())
 }
+
+// The program writes the completion script of a shell, which cli has off by default.
+func TestRootWritesACompletionScript(t *testing.T) {
+	var stdout bytes.Buffer
+	cmd := Root(Env{In: strings.NewReader(""), Out: &stdout, Err: io.Discard, Version: "9.9.9"})
+	require.NoError(t, cmd.Run(t.Context(), []string{name, "completion", "bash"}))
+	assert.Contains(t, stdout.String(), name)
+}

@@ -266,7 +266,9 @@ func TestCellSourceOffTheGridIsEmpty(t *testing.T) {
 
 	assert.Equal(t, cellText("a"), cellSource(sheet, tsvsheet.Address{Row: 0, Col: 0}), "an on-grid cell reads back")
 	assert.Empty(t, cellSource(sheet, tsvsheet.Address{Row: -1, Col: 0}), "above the first row")
-	assert.Empty(t, cellSource(sheet, tsvsheet.Address{Row: 9, Col: 0}), "past the last row")
+	rows := len(sheet.Source())
+	assert.Empty(t, cellSource(sheet, tsvsheet.Address{Row: rows, Col: 0}), "the first row past the last")
+	assert.Empty(t, cellSource(sheet, tsvsheet.Address{Row: rows + 7, Col: 0}), "and one far past it")
 	assert.Empty(t, cellSource(sheet, tsvsheet.Address{Row: 0, Col: -1}), "left of the first column")
 	assert.Empty(t, cellSource(sheet, tsvsheet.Address{Row: 0, Col: 9}), "past the last column")
 }

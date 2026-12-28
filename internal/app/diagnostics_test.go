@@ -170,10 +170,12 @@ func TestDiagnoseNamedValueVerdicts(t *testing.T) {
 // and not the cell A1.
 func TestDiagnoseDirective(t *testing.T) {
 	t.Parallel()
-	diags := diagnose("1\n#.header\t😀nope(1)\n2\n")
-	require.Len(t, diags, 1)
-	assert.Equal(t, protocol.Range{
-		Start: protocol.Position{Line: 1, Character: 0},
-		End:   protocol.Position{Line: 1, Character: 18},
-	}, diags[0].Range)
+	for before, line := range map[documentText]uint32{"": 0, "1\n": 1} {
+		diags := diagnose(before + "#.header\t😀nope(1)\n2\n")
+		require.Len(t, diags, 1)
+		assert.Equal(t, protocol.Range{
+			Start: protocol.Position{Line: line, Character: 0},
+			End:   protocol.Position{Line: line, Character: 18},
+		}, diags[0].Range)
+	}
 }

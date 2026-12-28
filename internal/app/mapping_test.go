@@ -126,7 +126,8 @@ func TestGridRow(t *testing.T) {
 		{name: "comment line has no grid row", docLine: 0, wantRow: 0, wantOK: false},
 		{name: "grid line maps to row 0", docLine: 1, wantRow: 0, wantOK: true},
 		{name: "negative line", docLine: -1, wantRow: 0, wantOK: false},
-		{name: "line past end", docLine: 99, wantRow: 0, wantOK: false},
+		{name: "first line past the end", docLine: 2, wantRow: 0, wantOK: false},
+		{name: "line far past the end", docLine: 99, wantRow: 0, wantOK: false},
 	}
 
 	for _, tt := range tests {
@@ -145,7 +146,7 @@ func TestDocLineOfGrid(t *testing.T) {
 	want := assert.New(t)
 	want.Equal(docIndex(1), m.docLineOfGrid(0))
 	want.Equal(docIndex(notGrid), m.docLineOfGrid(-1))
-	want.Equal(docIndex(notGrid), m.docLineOfGrid(5))
+	want.Equal(docIndex(notGrid), m.docLineOfGrid(1), "the first row past the last")
 }
 
 func TestLineAtDoc(t *testing.T) {
@@ -154,7 +155,7 @@ func TestLineAtDoc(t *testing.T) {
 	want := assert.New(t)
 	want.Equal(lineText("a\tb"), m.lineAtDoc(0))
 	want.Equal(lineText(""), m.lineAtDoc(-1))
-	want.Equal(lineText(""), m.lineAtDoc(9))
+	want.Equal(lineText(""), m.lineAtDoc(2), "the first line past the last")
 }
 
 func TestCellAt(t *testing.T) {
